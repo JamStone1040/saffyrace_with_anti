@@ -1,0 +1,25 @@
+# 대회 배포 자산 및 보안 자료 (절대 커밋 금지)
+*.pdf
+*.zip
+*.exe
+*.dll
+DrivingInterface/
+simulator/
+downloads/
+mycar/
+settings*.json
+
+# Python / OS / IDE 임시 파일
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# 대용량 원본 로그
+telemetry/raw/
+*.log
