@@ -1,15 +1,29 @@
-# 대회 배포 자산 및 보안 자료 (절대 커밋 금지)
+# 대회 배포 자산 및 보안/라이선스 자료 (절대 커밋 금지)
 *.pdf
 *.zip
 *.exe
 *.dll
+*.pak
+*.umap
+*.uasset
+*.so
+*.dylib
 DrivingInterface/
 simulator/
 downloads/
 mycar/
 settings*.json
+ext/
+ue4/
+PhysX*/
 
-# Python / OS / IDE 임시 파일
+# 학습 체크포인트 / 대형 바이너리 / 임시 파일
+*.pt
+*.pth
+*.ckpt
+*.npz
+*.npy
+runs/
 __pycache__/
 *.py[cod]
 *$py.class
