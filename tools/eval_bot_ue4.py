@@ -155,6 +155,9 @@ def _worker_main(bot_path, out_json, out_csv, max_race_sec):
     state = {
         "prev_t": None,
         "race_t0": None,
+        "race_started": False,
+        "last_car_state": None,
+        "pending_tick": None,
         "completed": False,
         "return_code": None,
         "ue4_lap_time": None,
@@ -166,6 +169,80 @@ def _worker_main(bot_path, out_json, out_csv, max_race_sec):
         pass
 
     class EvalClient(BaseClient):
+        def __init__(self):
+            super().__init__()
+            self._install_zero_overhead_hooks()
+
+        def _install_zero_overhead_hooks(self):
+            orig_get_car_state = self.client.getCarState
+            orig_get_admin_api = self.client.getAlgoAdminAPI
+            orig_set_car_controls = self.client.setCarControls
+            player_name = self.player_name
+            rad2deg = 180.0 / math.pi
+
+            def wrapped_get_car_state(vehicle_name=""):
+                cs = orig_get_car_state(vehicle_name)
+                if vehicle_name == player_name:
+                    state["last_car_state"] = cs
+                return cs
+
+            def wrapped_get_admin_api(*args, **kwargs):
+                admin = orig_get_admin_api(*args, **kwargs)
+                if not state["race_started"] and bool(getattr(admin, "ac_RaceStart_YN", False)):
+                    state["race_started"] = True
+                return admin
+
+            def wrapped_set_car_controls(controls, vehicle_name=""):
+                # 1. 실제 대회 루프와 동일한 지연 유지를 위해 제어 명령을 최우선 전송
+                ret = orig_set_car_controls(controls, vehicle_name)
+
+                # 2. setCarControls 전송 이후(추가 RPC 0회) 캐시된 상태로만 로깅
+                pending = state["pending_tick"]
+                if pending is not None and vehicle_name == player_name:
+                    state["pending_tick"] = None
+                    if state["race_started"]:
+                        t_in = pending["t_in"]
+                        if state["race_t0"] is None:
+                            state["race_t0"] = t_in
+                        race_t = t_in - state["race_t0"]
+
+                        roll_deg = 0.0
+                        pitch_deg = 0.0
+                        cs = state["last_car_state"]
+                        if cs is not None:
+                            pitch, roll, _ = airsim.to_eularian_angles(
+                                cs.kinematics_estimated.orientation
+                            )
+                            pitch_deg = pitch * rad2deg
+                            roll_deg = roll * rad2deg
+
+                        rows.append({
+                            "t": round(race_t, 3),
+                            "dt": round(pending["dt_ctrl"], 4),
+                            "prog": pending["prog"],
+                            "spd": pending["spd"],
+                            "tm": pending["tm"],
+                            "ma": pending["ma"],
+                            "fwd": pending["fwd"],
+                            "str": round(float(controls.steering), 3),
+                            "thr": round(float(controls.throttle), 3),
+                            "brk": round(float(controls.brake), 3),
+                            "col": pending["col"],
+                            "pen": pending["pen"],
+                            "roll": round(roll_deg, 2),
+                            "pitch": round(pitch_deg, 2),
+                            "obs_d": pending["obs_d"],
+                        })
+
+                        if race_t >= max_race_sec:
+                            state["timed_out"] = True
+                            raise EvalStop("max_race_sec reached")
+                return ret
+
+            self.client.getCarState = wrapped_get_car_state
+            self.client.getAlgoAdminAPI = wrapped_get_admin_api
+            self.client.setCarControls = wrapped_set_car_controls
+
         def control_driving(self, car_controls, sensing_info):
             t_in = time.perf_counter()
             dt_ctrl = 0.0 if state["prev_t"] is None else (t_in - state["prev_t"])
@@ -176,44 +253,26 @@ def _worker_main(bot_path, out_json, out_csv, max_race_sec):
             if infer_ms > state["max_infer_ms"]:
                 state["max_infer_ms"] = infer_ms
 
-            car_state = self.client.getCarState(self.player_name)
-            admin = self.client.getAlgoAdminAPI()
-            race_started = bool(admin.ac_RaceStart_YN)
-            if race_started and state["race_t0"] is None:
-                state["race_t0"] = t_in
-            race_t = 0.0 if state["race_t0"] is None else (t_in - state["race_t0"])
-
-            kin = car_state.kinematics_estimated
-            pitch, roll, yaw = airsim.to_eularian_angles(kin.orientation)
-            rad2deg = 180.0 / math.pi
+            # control_driving 내부에서는 추가 RPC를 전혀 호출하지 않고 메모리 스냅샷만 저장
             obs = sensing_info.track_forward_obstacles or []
             obs_d = float(obs[0]["dist"]) if obs else -999.0
             hrl = float(getattr(self, "half_road_limit", 12.25))
-            pen = int(abs(float(sensing_info.to_middle)) > hrl and abs(float(sensing_info.speed)) > 40.0)
+            spd = float(sensing_info.speed)
+            tm = float(sensing_info.to_middle)
+            pen = int(abs(tm) > hrl and abs(spd) > 40.0)
 
-            if race_started:
-                rows.append({
-                    "t": round(race_t, 3),
-                    "dt": round(dt_ctrl, 4),
-                    "prog": round(float(sensing_info.lap_progress), 2),
-                    "spd": round(float(sensing_info.speed), 2),
-                    "tm": round(float(sensing_info.to_middle), 3),
-                    "ma": round(float(sensing_info.moving_angle), 2),
-                    "fwd": int(bool(sensing_info.moving_forward)),
-                    "str": round(float(res.steering), 3),
-                    "thr": round(float(res.throttle), 3),
-                    "brk": round(float(res.brake), 3),
-                    "col": int(bool(sensing_info.collided)),
-                    "pen": pen,
-                    "roll": round(roll * rad2deg, 2),
-                    "pitch": round(pitch * rad2deg, 2),
-                    "obs_d": round(obs_d, 2),
-                })
-
-            if race_started and race_t >= max_race_sec:
-                state["timed_out"] = True
-                raise EvalStop("max_race_sec reached")
-
+            state["pending_tick"] = {
+                "t_in": t_in,
+                "dt_ctrl": dt_ctrl,
+                "prog": round(float(sensing_info.lap_progress), 2),
+                "spd": round(spd, 2),
+                "tm": round(tm, 3),
+                "ma": round(float(sensing_info.moving_angle), 2),
+                "fwd": int(bool(sensing_info.moving_forward)),
+                "col": int(bool(sensing_info.collided)),
+                "pen": pen,
+                "obs_d": round(obs_d, 2),
+            }
             return res
 
     client = EvalClient()
