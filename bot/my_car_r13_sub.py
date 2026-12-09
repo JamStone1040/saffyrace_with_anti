@@ -1417,6 +1417,36 @@ class DrivingClient(DrivingController):
                 return self._recover_steer, -1.0
         else:
             self._stuck_ticks = 0
+
+        angs = getattr(sensing_info, "track_forward_angles", None) or ()
+        n_ang = len(angs)
+        dt_near = 0.0
+        dt_far = 0.0
+        max_a_far = 0.0
+        for i in range(min(14, n_ang - 1)):
+            d = abs(float(angs[i + 1]) - float(angs[i]))
+            if d > dt_far:
+                dt_far = d
+            if i < 8 and d > dt_near:
+                dt_near = d
+        for i in range(min(14, n_ang)):
+            aa = abs(float(angs[i]))
+            if aa > max_a_far:
+                max_a_far = aa
+
+        if dt_far >= 25.0 and max_a_far >= 55.0:
+            if (dt_near >= 25.0 and spd > 142.0) or spd > 162.0:
+                if pedal > -0.45:
+                    pedal = -0.45
+
+        if abs(tm) > 11.85 and (tm * ma) > 0.0:
+            if pedal > -0.5:
+                pedal = -0.5
+            steer += -0.15 if tm > 0.0 else 0.15
+            if steer > 1.0:
+                steer = 1.0
+            elif steer < -1.0:
+                steer = -1.0
         return steer, pedal
 
     def control_driving(self, car_controls, sensing_info):
